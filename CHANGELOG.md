@@ -1,6 +1,23 @@
 # Changelog
 
-All notable changes to `clean_cache.bat` and `clean_cache_dry_run.bat` are documented in this file.
+All notable changes to `clean_cache.bat`, `clean_cache_dry_run.bat`, and `clean_cache_gui.bat` are documented in this file.
+
+## [1.3.0] - 2026-11-30
+
+### Added
+- **PowerShell WPF GUI (`clean_cache_gui.bat`)**: Self-contained single-file `.bat` launcher with a dark-mode WPF desktop UI, hidden console window, live system dashboard, risk-labeled checkboxes, **Select Safe (Low Risk)** / **Clear Selection**, **Dry Run (Preview)** and **Clean Selected** buttons, progress bar, and session logging.
+
+### Removed
+- **DISM Component Store Cleanup**: Removed the slow `dism /Online /Cleanup-Image /StartComponentCleanup` option from `clean_cache.bat`, `clean_cache_dry_run.bat`, and `clean_cache_gui.bat`.
+- **Store Reset & Disk Cleanup from Default GUI Selection**: Excluded `wsreset.exe` and `cleanmgr` from `clean_cache_gui.bat`'s **Select Safe (Low Risk)** preset so default runs stay fast and do not launch extra windows.
+
+## [1.2.1] - 2026-11-30
+
+### Removed
+- **Windows Update Download Cache Cleanup**: Removed the `Clear Windows Update Download Cache?` prompt, `SoftwareDistribution\Download` deletion, and Windows Update service stop/start routines from both `clean_cache.bat` and `clean_cache_dry_run.bat`.
+
+### Changed
+- **Console Host Elevation & Font Size Save/Restore**: UAC elevation now launches via `conhost.exe` (`-WindowStyle Maximized`) so font changes apply reliably on Windows 11. `:set_console_ui` saves the original console font (`GetCurrentConsoleFontEx`), enlarges it to bold size `24` (`Cascadia Mono` / `Consolas`), and `:restore_console_ui` reverts it back to normal on completion.
 
 ## [1.2.0] - 2026-11-30
 

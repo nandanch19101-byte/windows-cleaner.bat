@@ -135,25 +135,6 @@ if errorlevel 2 (
     )
 )
 
-:: 11. DISM Component Store Cleanup
-echo.
-echo [RISK: LOW-MEDIUM] Removes superseded update backups (cannot uninstall prior updates). Takes 1-3 mins.
-choice /C YN /N /M "Run DISM Component Store Cleanup? [Y/N]: "
-if errorlevel 2 (
-    echo Skipping DISM Component Store Cleanup.
-    call :log "[SKIP] DISM Component Store Cleanup."
-) else (
-    echo Running DISM cleanup...
-    dism /Online /Cleanup-Image /StartComponentCleanup
-    if errorlevel 1 (
-        echo [WARN] DISM cleanup failed or exited with an error.
-        call :log "[WARN] DISM cleanup failed."
-    ) else (
-        echo [OK] DISM Component Store Cleanup completed successfully.
-        call :log "[OK] DISM Component Store Cleanup succeeded."
-    )
-)
-
 :: 12. Windows Disk Cleanup
 echo.
 echo [RISK: LOW] Safe. Opens Windows Disk Cleanup utility for additional system cleanup.
