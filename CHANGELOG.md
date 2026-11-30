@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to `clean_cache.bat` and `clean_cache_dry_run.bat` are documented in this file.
+
+## [1.2.0] - 2026-11-30
+
+### Added
+- **Dedicated Dry-Run Script (`clean_cache_dry_run.bat`)**: Separated dry-run previews into a standalone read-only script featuring the Windows Maintenance Dashboard, `[Y/N]` risk-labeled previews, reparse-point checks, multi-profile/active-process browser inspection, Windows Update service state reporting, maximized bold size-16 console UI, and `logs\clean_cache_dry_run_<timestamp>.log` audit logging.
+
+### Removed
+- **Dry-Run Mode from `clean_cache.bat`**: Removed `--dry-run`, `/dry-run`, `-n` CLI flags, the interactive dry-run startup prompt, and all conditional `DRY_RUN` branches so `clean_cache.bat` runs directly in live cleanup mode.
+
+## [1.1.0] - 2026-11-30
+
+### Added
+- **Windows Maintenance Dashboard (`:show_dashboard`)**: Displays live Windows edition, free disk space on `%SystemDrive%`, processor, RAM, and a live cleanup size estimate (temporary & system files, browser caches, shader cache, update downloads, and total potential cleanup) before cleanup begins, plus remaining free disk space on completion.
+- **Dry-Run Mode**: Supports `--dry-run`, `/dry-run`, and `-n` CLI flags as well as an interactive `[Y/N]` prompt at startup to preview targets without deleting files or changing services.
+- **Audit Logging (`:log`)**: Saves timestamped session logs to `logs\clean_cache_<timestamp>.log` alongside the script (falling back to `%LocalAppData%\WindowsCacheCleaner\logs`).
+- **Microsoft Store Cache Reset**: Added a `[Y/N]` prompt (`RISK: LOW`) to reset the Microsoft Store cache using `wsreset.exe`.
+- **Console Readability & Window Size (`:set_console_ui`)**: Opens elevated sessions maximized (`-WindowStyle Maximized` and `ShowWindow` `SW_MAXIMIZE`) and applies bold (`700`) size-16 `Cascadia Mono` (falling back to `Consolas`) on Windows Console Host.
+
+### Fixed
+- **Developer Tool Detection (`:clean_dev_tool`)**: Fixed stale parse-time `%errorlevel%` expansion inside parenthesized `if` blocks by isolating `where` checks into a subroutine with runtime `if errorlevel 1` handling and command failure reporting for `pip`, `npm`, and `pnpm`.
+- **Admin Elevation Quoting**: Passed the batch file path via `$env:BAT_PATH` instead of embedding `'%~f0'` directly in PowerShell code (preventing apostrophe/path errors) and forwarded arguments via `$env:BAT_ARGS`.
+- **Windows Update Service State Preservation (`:clean_windows_update`)**: Checks whether `wuauserv` and `bits` are `RUNNING` before stopping, waits for `STOPPED` confirmation (`:wait_service_stopped`) prior to clearing `SoftwareDistribution\Download`, and restarts only services that were originally running.
+- **Multi-Profile & Active Browser Handling (`:clean_chromium_browser`, `:clean_firefox_browser`)**: Enumerates all Chromium user profiles containing `Preferences` (excluding non-profile directories like `ShaderCache`) and all Firefox profile `cache2` folders, while skipping browsers whose processes (`chrome`, `msedge`, `brave`, `firefox`) are currently running.
+- **Reparse Point Safety & Result Verification (`:clear_dir`, `:clear_dir_recursive`)**: Skips target directories that are junctions/symlinks (`dir /b /a:l`), deletes files per directory without `/s`, recurses only into non-reparse subdirectories (`dir /b /a:d-l`), and verifies post-cleanup directory state (`[OK]` vs `[PARTIAL]`).
+- **DISM Exit Code Checking**: Verifies `dism /Online /Cleanup-Image /StartComponentCleanup` exit status and logs errors instead of assuming success.
+
+## [1.0.0] - 2026-11-30
+
+### Added
+- Initial Windows cache cleanup script with UAC auto-elevation, automatic clearing of `%TEMP%`, `Recent`, and `Prefetch`, and `[Y/N]` risk-labeled prompts for Recycle Bin, System Temp, Windows Error Reporting & Crash Dumps, DirectX Shader Cache, Windows Update Download Cache, Delivery Optimization Cache, DISM Component Store Cleanup, Windows Disk Cleanup (`cleanmgr`), developer tool caches (`pip`, `npm`, `pnpm`), and default-profile browser caches.
