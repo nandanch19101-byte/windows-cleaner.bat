@@ -146,6 +146,26 @@ if errorlevel 2 (
     )
 )
 
+:: 13. Browser Caches (Chrome, Edge, Brave, Firefox)
+echo.
+echo [RISK: LOW-MEDIUM] Clears cached web files only (keeps passwords, bookmarks, history). Close browsers first for best results.
+choice /C YN /N /M "Clear Browser Caches (Chrome, Edge, Brave, Firefox)? [Y/N]: "
+if errorlevel 2 (
+    echo Skipping Browser Caches.
+) else (
+    call :clear_dir "%LocalAppData%\Google\Chrome\User Data\Default\Cache"
+    call :clear_dir "%LocalAppData%\Google\Chrome\User Data\Default\Code Cache"
+    call :clear_dir "%LocalAppData%\Microsoft\Edge\User Data\Default\Cache"
+    call :clear_dir "%LocalAppData%\Microsoft\Edge\User Data\Default\Code Cache"
+    call :clear_dir "%LocalAppData%\BraveSoftware\Brave-Browser\User Data\Default\Cache"
+    call :clear_dir "%LocalAppData%\BraveSoftware\Brave-Browser\User Data\Default\Code Cache"
+    if exist "%LocalAppData%\Mozilla\Firefox\Profiles" (
+        for /d %%P in ("%LocalAppData%\Mozilla\Firefox\Profiles\*") do (
+            call :clear_dir "%%P\cache2"
+        )
+    )
+)
+
 echo.
 echo ============================================================
 echo   Cleanup complete! Files currently in use were skipped.
