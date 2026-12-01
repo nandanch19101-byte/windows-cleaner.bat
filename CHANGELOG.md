@@ -2,6 +2,15 @@
 
 All notable changes to `clean_cache.bat`, `clean_cache_dry_run.bat`, and `clean_cache_gui.bat` are documented in this file.
 
+## [1.3.1] - 2026-12-01
+
+### Fixed
+- **Task Execution `try/catch/finally` (`clean_cache_gui.bat`)**: Added per-task and outer `try/catch/finally` in `Run-Tasks` so terminating errors are logged without locking buttons disabled; added a **Cancel** button (`BtnCancel`).
+- **Startup & Marker Validation**: Added marker verification (`###POWERSHELL_START###`) and a top-level startup error handler (`Show-StartupError`) with MessageBox + fallback `startup_error.log`, plus UAC elevation error feedback.
+- **Persistent Logging Error Handling**: Added `try/catch` around log directory creation and `Add-Content` in `Write-GuiLog`, displaying a warning in the GUI when disk logging is unavailable while preserving the in-app log.
+- **Directory Verification & Path Validation (`Clear-SafeDirectory`, `Test-ValidCleanupPath`)**: Added path safety checks (rejecting drive roots/system profile roots), switched post-cleanup directory checks to `-ErrorAction Stop` to distinguish access errors from empty folders, and recorded deleted file counts and bytes recovered.
+- **Exception & Application Verification**: Preserved full exception messages for Delivery Optimization, Recycle Bin, Microsoft Store reset, and Disk Cleanup; used `Get-Command -CommandType Application` with a 60-second timeout for `pip`, `npm`, and `pnpm`.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added

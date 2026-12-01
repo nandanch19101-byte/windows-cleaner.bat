@@ -7,11 +7,12 @@ if errorlevel 1 (
     echo Requesting administrator privileges...
     set "BAT_PATH=%~f0"
     set "BAT_ARGS=%*"
-    powershell -NoProfile -Command "try { if ([string]::IsNullOrWhiteSpace($env:BAT_ARGS)) { Start-Process -FilePath $env:BAT_PATH -Verb RunAs -WindowStyle Maximized } else { Start-Process -FilePath $env:BAT_PATH -ArgumentList $env:BAT_ARGS -Verb RunAs -WindowStyle Maximized } } catch { exit 1 }"
+    powershell -NoProfile -Command "try { $cmd = if ([string]::IsNullOrWhiteSpace($env:BAT_ARGS)) { 'cmd.exe /c \"\"' + $env:BAT_PATH + '\"\"' } else { 'cmd.exe /c \"\"' + $env:BAT_PATH + '\" ' + $env:BAT_ARGS + '\"' }; Start-Process -FilePath 'conhost.exe' -ArgumentList $cmd -Verb RunAs -WindowStyle Maximized } catch { exit 1 }"
     exit /b
 )
 
-:: Configure terminal window (maximize + font size 16 bold sans-mono)
+:: Configure terminal window (maximize + save original font + apply bold size 24)
+set "ORIG_FONT="
 call :set_console_ui
 
 :: Initialize logging
@@ -88,18 +89,7 @@ if errorlevel 2 (
     call :preview_dir "%LocalAppData%\D3DSCache"
 )
 
-:: 8. Windows Update Download Cache
-echo.
-echo [RISK: LOW-MEDIUM] Temporarily stops running Windows Update services; pending updates will re-download.
-choice /C YN /N /M "Preview Windows Update Download Cache? [Y/N]: "
-if errorlevel 2 (
-    echo Skipping Windows Update Download Cache.
-    call :log "[SKIP] Windows Update Download Cache."
-) else (
-    call :preview_windows_update
-)
-
-:: 9. Delivery Optimization Cache
+:: 8. Delivery Optimization Cache
 echo.
 echo [RISK: LOW] Safe. Clears cached P2P Windows Update and Store download files.
 choice /C YN /N /M "Preview Delivery Optimization Cache? [Y/N]: "
@@ -127,18 +117,6 @@ if errorlevel 2 (
         echo [DRY-RUN] Would run: wsreset.exe
         call :log "[DRY-RUN] Would run: wsreset.exe"
     )
-)
-
-:: 11. DISM Component Store Cleanup
-echo.
-echo [RISK: LOW-MEDIUM] Removes superseded update backups (cannot uninstall prior updates). Takes 1-3 mins.
-choice /C YN /N /M "Preview DISM Component Store Cleanup? [Y/N]: "
-if errorlevel 2 (
-    echo Skipping DISM Component Store Cleanup.
-    call :log "[SKIP] DISM Component Store Cleanup."
-) else (
-    echo [DRY-RUN] Would run: dism /Online /Cleanup-Image /StartComponentCleanup
-    call :log "[DRY-RUN] Would run DISM StartComponentCleanup."
 )
 
 :: 12. Windows Disk Cleanup
@@ -187,6 +165,7 @@ echo   Log saved to: "%LOG_FILE%"
 echo ============================================================
 call :log "=== Dry-Run Complete ==="
 pause
+call :restore_console_ui
 endlocal
 exit /b
 
@@ -205,19 +184,6 @@ if errorlevel 1 (
 )
 echo [DRY-RUN] Would run: %TOOL_CMD%
 call :log "[DRY-RUN] Would run: %TOOL_CMD%"
-exit /b 0
-
-:preview_windows_update
-set "WU_STATE=STOPPED"
-set "BITS_STATE=STOPPED"
-sc query wuauserv 2>nul | findstr /I "STATE" | findstr /I "RUNNING" >nul 2>&1
-if not errorlevel 1 set "WU_STATE=RUNNING"
-sc query bits 2>nul | findstr /I "STATE" | findstr /I "RUNNING" >nul 2>&1
-if not errorlevel 1 set "BITS_STATE=RUNNING"
-
-echo [DRY-RUN] Service states: wuauserv=%WU_STATE%, bits=%BITS_STATE% ^(only running services would be stopped and restored^).
-call :log "[DRY-RUN] Windows Update states: wuauserv=%WU_STATE%, bits=%BITS_STATE%."
-call :preview_dir "%SystemRoot%\SoftwareDistribution\Download"
 exit /b 0
 
 :preview_chromium_browser
@@ -294,9 +260,14 @@ exit /b 0
 
 :show_dashboard
 cls
-powershell -NoProfile -Command "$os = 'Windows'; try { $c = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption; if ($c) { $os = $c -replace 'Microsoft\s+', '' } } catch { $os = [System.Environment]::OSVersion.VersionString }; $drv = $null; try { $drv = Get-PSDrive ($env:SystemDrive.Substring(0,1)) -ErrorAction Stop } catch {}; $freeDisk = if ($drv) { '{0:N1} GB' -f ($drv.Free / 1GB) } else { 'N/A' }; $cpu = $env:PROCESSOR_IDENTIFIER; try { $p = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name; if ($p) { $cpu = $p } } catch {}; $ram = 'N/A'; try { $rb = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory; if ($rb) { $ram = '{0:N0} GB' -f ($rb / 1GB) } } catch {}; function Get-FolderSize([string[]]$paths) { [int64]$sum = 0; foreach ($p in $paths) { if ($p -and (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $m = Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Measure-Object -Property Length -Sum; if ($m.Sum) { $sum += [int64]$m.Sum } } } }; return $sum }; function Fmt([int64]$b) { if ($b -ge 1GB) { return ('{0:N2} GB' -f ($b / 1GB)) } elseif ($b -ge 1MB) { return ('{0:N0} MB' -f ($b / 1MB)) } elseif ($b -gt 0) { return ('{0:N0} KB' -f ($b / 1KB)) } else { return '0 MB' } }; $tempSize = Get-FolderSize @($env:TEMP, (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:APPDATA 'Microsoft\Windows\Recent'), (Join-Path $env:SystemRoot 'Prefetch'), (Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LocalAppData 'CrashDumps')); $browserPaths = @(); foreach ($ud in @((Join-Path $env:LocalAppData 'Google\Chrome\User Data'), (Join-Path $env:LocalAppData 'Microsoft\Edge\User Data'), (Join-Path $env:LocalAppData 'BraveSoftware\Brave-Browser\User Data'))) { if (Test-Path -LiteralPath $ud -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Preferences') -ErrorAction SilentlyContinue } | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'Cache'); $browserPaths += (Join-Path $_.FullName 'Code Cache') } } }; $ff = Join-Path $env:LocalAppData 'Mozilla\Firefox\Profiles'; if (Test-Path -LiteralPath $ff -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ff -Directory -ErrorAction SilentlyContinue | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'cache2') } }; $browserSize = Get-FolderSize $browserPaths; $shaderSize = Get-FolderSize @((Join-Path $env:LocalAppData 'D3DSCache')); $wuSize = Get-FolderSize @((Join-Path $env:SystemRoot 'SoftwareDistribution\Download')); $totalSize = $tempSize + $browserSize + $shaderSize + $wuSize; Write-Host '============================================================'; Write-Host '  Windows Maintenance Dashboard'; Write-Host '============================================================'; Write-Host ('  Windows   : {0}' -f $os.Trim()); Write-Host ('  Disk space: {0} free ({1})' -f $freeDisk, $env:SystemDrive); Write-Host ('  Processor : {0}' -f $cpu.Trim()); Write-Host ('  RAM       : {0}' -f $ram); Write-Host ''; Write-Host '  Cleanup summary (Live Scan):'; Write-Host ('  {0,-28} {1,12}' -f 'Category', 'Estimated'); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Temporary & system files', (Fmt $tempSize)); Write-Host ('  {0,-28} {1,12}' -f 'Browser caches', (Fmt $browserSize)); Write-Host ('  {0,-28} {1,12}' -f 'Shader cache', (Fmt $shaderSize)); Write-Host ('  {0,-28} {1,12}' -f 'Update downloads', (Fmt $wuSize)); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Total potential cleanup', (Fmt $totalSize)); Write-Host '============================================================'"
+powershell -NoProfile -Command "$os = 'Windows'; try { $c = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption; if ($c) { $os = $c -replace 'Microsoft\s+', '' } } catch { $os = [System.Environment]::OSVersion.VersionString }; $drv = $null; try { $drv = Get-PSDrive ($env:SystemDrive.Substring(0,1)) -ErrorAction Stop } catch {}; $freeDisk = if ($drv) { '{0:N1} GB' -f ($drv.Free / 1GB) } else { 'N/A' }; $cpu = $env:PROCESSOR_IDENTIFIER; try { $p = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name; if ($p) { $cpu = $p } } catch {}; $ram = 'N/A'; try { $rb = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory; if ($rb) { $ram = '{0:N0} GB' -f ($rb / 1GB) } } catch {}; function Get-FolderSize([string[]]$paths) { [int64]$sum = 0; foreach ($p in $paths) { if ($p -and (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $m = Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Measure-Object -Property Length -Sum; if ($m.Sum) { $sum += [int64]$m.Sum } } } }; return $sum }; function Fmt([int64]$b) { if ($b -ge 1GB) { return ('{0:N2} GB' -f ($b / 1GB)) } elseif ($b -ge 1MB) { return ('{0:N0} MB' -f ($b / 1MB)) } elseif ($b -gt 0) { return ('{0:N0} KB' -f ($b / 1KB)) } else { return '0 MB' } }; $tempSize = Get-FolderSize @($env:TEMP, (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:APPDATA 'Microsoft\Windows\Recent'), (Join-Path $env:SystemRoot 'Prefetch'), (Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LocalAppData 'CrashDumps')); $browserPaths = @(); foreach ($ud in @((Join-Path $env:LocalAppData 'Google\Chrome\User Data'), (Join-Path $env:LocalAppData 'Microsoft\Edge\User Data'), (Join-Path $env:LocalAppData 'BraveSoftware\Brave-Browser\User Data'))) { if (Test-Path -LiteralPath $ud -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Preferences') -ErrorAction SilentlyContinue } | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'Cache'); $browserPaths += (Join-Path $_.FullName 'Code Cache') } } }; $ff = Join-Path $env:LocalAppData 'Mozilla\Firefox\Profiles'; if (Test-Path -LiteralPath $ff -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ff -Directory -ErrorAction SilentlyContinue | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'cache2') } }; $browserSize = Get-FolderSize $browserPaths; $shaderSize = Get-FolderSize @((Join-Path $env:LocalAppData 'D3DSCache')); $totalSize = $tempSize + $browserSize + $shaderSize; Write-Host '============================================================'; Write-Host '  Windows Maintenance Dashboard'; Write-Host '============================================================'; Write-Host ('  Windows   : {0}' -f $os.Trim()); Write-Host ('  Disk space: {0} free ({1})' -f $freeDisk, $env:SystemDrive); Write-Host ('  Processor : {0}' -f $cpu.Trim()); Write-Host ('  RAM       : {0}' -f $ram); Write-Host ''; Write-Host '  Cleanup summary (Live Scan):'; Write-Host ('  {0,-28} {1,12}' -f 'Category', 'Estimated'); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Temporary & system files', (Fmt $tempSize)); Write-Host ('  {0,-28} {1,12}' -f 'Browser caches', (Fmt $browserSize)); Write-Host ('  {0,-28} {1,12}' -f 'Shader cache', (Fmt $shaderSize)); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Total potential cleanup', (Fmt $totalSize)); Write-Host '============================================================'"
 exit /b 0
 
 :set_console_ui
-powershell -NoProfile -Command "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ConsoleUI { [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct CONSOLE_FONT_INFOEX { public uint cbSize; public uint nFont; public short dwFontSizeX; public short dwFontSizeY; public int FontFamily; public int FontWeight; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FaceName; } [DllImport(\"kernel32.dll\", SetLastError = true)] static extern IntPtr GetStdHandle(int nStdHandle); [DllImport(\"kernel32.dll\")] static extern IntPtr GetConsoleWindow(); [DllImport(\"kernel32.dll\", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetCurrentConsoleFontEx(IntPtr h, bool max, ref CONSOLE_FONT_INFOEX info); [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); public static void Apply() { IntPtr w = GetConsoleWindow(); if (w != IntPtr.Zero) ShowWindow(w, 3); IntPtr h = GetStdHandle(-11); var i = new CONSOLE_FONT_INFOEX(); i.cbSize = (uint)Marshal.SizeOf(typeof(CONSOLE_FONT_INFOEX)); i.dwFontSizeY = 16; i.FontFamily = 54; i.FontWeight = 700; i.FaceName = \"Cascadia Mono\"; if (!SetCurrentConsoleFontEx(h, false, ref i)) { i.FaceName = \"Consolas\"; SetCurrentConsoleFontEx(h, false, ref i); } } }'; [ConsoleUI]::Apply()" >nul 2>&1
+for /f "delims=" %%F in ('powershell -NoProfile -Command "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ConsoleUI { [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct CONSOLE_FONT_INFOEX { public uint cbSize; public uint nFont; public short dwFontSizeX; public short dwFontSizeY; public int FontFamily; public int FontWeight; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FaceName; } [DllImport(\"kernel32.dll\", SetLastError = true)] static extern IntPtr GetStdHandle(int nStdHandle); [DllImport(\"kernel32.dll\")] static extern IntPtr GetConsoleWindow(); [DllImport(\"kernel32.dll\", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetCurrentConsoleFontEx(IntPtr h, bool max, ref CONSOLE_FONT_INFOEX info); [DllImport(\"kernel32.dll\", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetCurrentConsoleFontEx(IntPtr h, bool max, ref CONSOLE_FONT_INFOEX info); [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); public static string SaveAndApply() { IntPtr w = GetConsoleWindow(); if (w != IntPtr.Zero) ShowWindow(w, 3); IntPtr h = GetStdHandle(-11); var orig = new CONSOLE_FONT_INFOEX(); orig.cbSize = (uint)Marshal.SizeOf(typeof(CONSOLE_FONT_INFOEX)); string saved = \"\"; if (GetCurrentConsoleFontEx(h, false, ref orig)) { saved = orig.dwFontSizeY + \",\" + orig.FontWeight + \",\" + orig.FontFamily + \",\" + orig.FaceName; } var i = new CONSOLE_FONT_INFOEX(); i.cbSize = (uint)Marshal.SizeOf(typeof(CONSOLE_FONT_INFOEX)); i.dwFontSizeY = 20; i.FontFamily = 54; i.FontWeight = 700; i.FaceName = \"Cascadia Mono\"; if (!SetCurrentConsoleFontEx(h, false, ref i)) { i.FaceName = \"Consolas\"; SetCurrentConsoleFontEx(h, false, ref i); } return saved; } }'; [ConsoleUI]::SaveAndApply()" 2^>nul') do set "ORIG_FONT=%%F"
+exit /b 0
+
+:restore_console_ui
+if not defined ORIG_FONT exit /b 0
+powershell -NoProfile -Command "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ConsoleUIRestore { [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct CONSOLE_FONT_INFOEX { public uint cbSize; public uint nFont; public short dwFontSizeX; public short dwFontSizeY; public int FontFamily; public int FontWeight; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FaceName; } [DllImport(\"kernel32.dll\", SetLastError = true)] static extern IntPtr GetStdHandle(int nStdHandle); [DllImport(\"kernel32.dll\", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetCurrentConsoleFontEx(IntPtr h, bool max, ref CONSOLE_FONT_INFOEX info); public static void Restore(string saved) { if (string.IsNullOrEmpty(saved)) return; var p = saved.Split(\",\".ToCharArray(), 4); if (p.Length < 4) return; IntPtr h = GetStdHandle(-11); var i = new CONSOLE_FONT_INFOEX(); i.cbSize = (uint)Marshal.SizeOf(typeof(CONSOLE_FONT_INFOEX)); i.dwFontSizeY = short.Parse(p[0]); i.FontWeight = int.Parse(p[1]); i.FontFamily = int.Parse(p[2]); i.FaceName = p[3]; SetCurrentConsoleFontEx(h, false, ref i); } }'; [ConsoleUIRestore]::Restore($env:ORIG_FONT)" >nul 2>&1
 exit /b 0

@@ -2,21 +2,49 @@
 net session >nul 2>&1
 if errorlevel 1 (
     set "BAT_PATH=%~f0"
-    powershell -NoProfile -WindowStyle Hidden -Command "try { Start-Process -FilePath $env:BAT_PATH -Verb RunAs -WindowStyle Hidden } catch { exit 1 }"
-    exit /b
+    powershell -NoProfile -WindowStyle Hidden -Command "try { Start-Process -FilePath $env:BAT_PATH -Verb RunAs -WindowStyle Hidden -ErrorAction Stop } catch { exit 1 }"
+    if errorlevel 1 (
+        echo Administrator elevation failed or was cancelled.
+        pause
+        exit /b 1
+    )
+    exit /b 0
 )
 set "SCRIPT_PATH=%~f0"
-powershell -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$c = [IO.File]::ReadAllText($env:SCRIPT_PATH); $i = $c.LastIndexOf('###POWERSHELL_START###'); Invoke-Expression $c.Substring($i)"
-exit /b
+powershell -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -Command "try { $c = [IO.File]::ReadAllText($env:SCRIPT_PATH); $m = '###POWERSHELL_' + 'START###'; $i = $c.LastIndexOf($m); if ($i -lt 0) { throw 'Embedded PowerShell section not found.' }; Invoke-Expression $c.Substring($i + $m.Length) } catch { Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue; [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Startup Error', 'OK', 'Error') | Out-Null; exit 1 }"
+if errorlevel 1 (
+    echo Failed to start Windows Cache ^& Space Cleaner GUI.
+    pause
+    exit /b 1
+)
+exit /b 0
 
 ###POWERSHELL_START###
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+$ErrorActionPreference = 'Stop'
 
-$xaml = @'
+function Show-StartupError([string]$message) {
+    try {
+        $fallbackDir = Join-Path $env:LocalAppData 'WindowsCacheCleaner\logs'
+        New-Item -ItemType Directory -Path $fallbackDir -Force -ErrorAction SilentlyContinue | Out-Null
+        $errLog = Join-Path $fallbackDir 'startup_error.log'
+        Add-Content -LiteralPath $errLog -Value ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $message) -ErrorAction SilentlyContinue
+    } catch {}
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+        [System.Windows.Forms.MessageBox]::Show($message, 'Windows Cache & Space Cleaner - Startup Error', 'OK', 'Error') | Out-Null
+    } catch {
+        Write-Error $message
+    }
+}
+
+try {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+    $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Cache &amp; Space Cleaner"
-        Width="860" Height="740" MinWidth="740" MinHeight="620"
+        Width="880" Height="760" MinWidth="760" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="#0F172A" Foreground="#E2E8F0"
         FontFamily="Segoe UI" FontSize="13">
@@ -62,7 +90,7 @@ $xaml = @'
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="175"/>
+            <RowDefinition Height="185"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -145,8 +173,9 @@ $xaml = @'
 
         <!-- Action Buttons -->
         <DockPanel Grid.Row="5">
-            <TextBlock x:Name="TxtLogPath" Text="Log: logs\" VerticalAlignment="Center" FontSize="11" Foreground="#64748B"/>
+            <TextBlock x:Name="TxtLogPath" Text="Log: logs\" VerticalAlignment="Center" FontSize="11" Foreground="#64748B" TextTrimming="CharacterEllipsis" MaxWidth="420"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="BtnCancel" Content="Cancel" Margin="0,0,10,0" Background="#7F1D1D" BorderBrush="#EF4444" IsEnabled="False"/>
                 <Button x:Name="BtnDryRun" Content="Dry Run (Preview)" Margin="0,0,10,0" Background="#334155"/>
                 <Button x:Name="BtnClean" Content="Clean Selected" Background="#0284C7" BorderBrush="#38BDF8" FontWeight="Bold"/>
             </StackPanel>
@@ -155,26 +184,75 @@ $xaml = @'
 </Window>
 '@
 
-$reader = [System.Xml.XmlNodeReader]::new([xml]$xaml)
-$win = [Windows.Markup.XamlReader]::Load($reader)
+    $reader = [System.Xml.XmlNodeReader]::new([xml]$xaml)
+    $win = [Windows.Markup.XamlReader]::Load($reader)
+}
+catch {
+    Show-StartupError ("Failed to initialize GUI: " + $_.Exception.Message)
+    exit 1
+}
 
 $ui = @{}
-foreach ($n in @('BtnRefresh','BtnSelectLow','BtnSelectNone','BtnDryRun','BtnClean','TxtOS','TxtDisk','TxtCPU','TxtRAM','TxtTempSize','TxtBrowserSize','TxtShaderSize','TxtTotalSize','ProgBar','TxtStatus','TxtLog','TxtLogPath','ChkUserTemp','ChkRecent','ChkPrefetch','ChkSysTemp','ChkWER','ChkShader','ChkDelivery','ChkStore','ChkDevTools','ChkCleanmgr','ChkBrowsers','ChkRecycle')) {
+foreach ($n in @('BtnRefresh','BtnSelectLow','BtnSelectNone','BtnCancel','BtnDryRun','BtnClean','TxtOS','TxtDisk','TxtCPU','TxtRAM','TxtTempSize','TxtBrowserSize','TxtShaderSize','TxtTotalSize','ProgBar','TxtStatus','TxtLog','TxtLogPath','ChkUserTemp','ChkRecent','ChkPrefetch','ChkSysTemp','ChkWER','ChkShader','ChkDelivery','ChkStore','ChkDevTools','ChkCleanmgr','ChkBrowsers','ChkRecycle')) {
     $ui[$n] = $win.FindName($n)
 }
 
-$scriptDir = Split-Path -Parent $env:SCRIPT_PATH
+$script:cancelRequested = $false
+$script:diskLogAvailable = $true
+$script:logWriteWarned = $false
+$script:totalDeletedFiles = 0
+$script:totalRecoveredBytes = [int64]0
+
+$scriptDir = if ($env:SCRIPT_PATH) { Split-Path -Parent $env:SCRIPT_PATH } else { $PSScriptRoot }
 $logDir = Join-Path $scriptDir 'logs'
-try { New-Item -ItemType Directory -Path $logDir -Force -ErrorAction Stop | Out-Null } catch {
-    $logDir = Join-Path $env:LocalAppData 'WindowsCacheCleaner\logs'
-    New-Item -ItemType Directory -Path $logDir -Force -ErrorAction SilentlyContinue | Out-Null
+try {
+    New-Item -ItemType Directory -Path $logDir -Force -ErrorAction Stop | Out-Null
 }
-$logFile = Join-Path $logDir ("clean_cache_gui_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-$ui.TxtLogPath.Text = "Log: $logFile"
+catch {
+    $logDir = Join-Path $env:LocalAppData 'WindowsCacheCleaner\logs'
+    try {
+        New-Item -ItemType Directory -Path $logDir -Force -ErrorAction Stop | Out-Null
+    }
+    catch {
+        $script:diskLogAvailable = $false
+        $ui.TxtLogPath.Foreground = '#FBBF24'
+        $ui.TxtLogPath.Text = "Warning: Persistent log unavailable ($($_.Exception.Message))"
+    }
+}
+
+$logFile = if ($script:diskLogAvailable) {
+    Join-Path $logDir ("clean_cache_gui_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+} else { $null }
+
+if ($script:diskLogAvailable) {
+    $ui.TxtLogPath.Text = "Log: $logFile"
+}
+
+function Do-UiEvents {
+    try {
+        [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
+    } catch {}
+}
 
 function Write-GuiLog([string]$msg) {
     $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg
-    Add-Content -LiteralPath $logFile -Value $line -ErrorAction SilentlyContinue
+    if ($script:diskLogAvailable -and $logFile) {
+        try {
+            Add-Content -LiteralPath $logFile -Value $line -ErrorAction Stop
+        }
+        catch {
+            $script:diskLogAvailable = $false
+            if (-not $script:logWriteWarned) {
+                $script:logWriteWarned = $true
+                $errMsg = $_.Exception.Message
+                $win.Dispatcher.Invoke([action]{
+                    $ui.TxtLogPath.Foreground = '#FBBF24'
+                    $ui.TxtLogPath.Text = "Warning: Disk logging failed ($errMsg)"
+                    $ui.TxtLog.AppendText("[WARN] Disk logging unavailable: $errMsg`r`n")
+                })
+            }
+        }
+    }
     $win.Dispatcher.Invoke([action]{
         $ui.TxtLog.AppendText($line + "`r`n")
         $ui.TxtLog.ScrollToEnd()
@@ -245,40 +323,90 @@ function Update-Dashboard {
     $ui.TxtTotalSize.Text = "Total estimated: $(Format-Bytes $tot)"
 }
 
+function Test-ValidCleanupPath([string]$dirPath) {
+    if ([string]::IsNullOrWhiteSpace($dirPath)) { return $false }
+    $trimmed = $dirPath.TrimEnd('\')
+    if ($trimmed -match '^[A-Za-z]:$' -or $trimmed.Length -lt 4) { return $false }
+    if ($trimmed -eq $env:SystemRoot -or $trimmed -eq $env:UserProfile -or $trimmed -eq $env:LocalAppData -or $trimmed -eq $env:APPDATA) { return $false }
+    return $true
+}
+
 function Clear-SafeDirectory([string]$dirPath, [bool]$dryRun) {
-    if (-not $dirPath) { return }
+    if (-not (Test-ValidCleanupPath $dirPath)) {
+        Write-GuiLog "[ERROR] Refused invalid or protected path: '$dirPath'"
+        throw "Invalid or protected cleanup path: $dirPath"
+    }
     $dirPath = $dirPath.TrimEnd('\')
     if (-not (Test-Path -LiteralPath $dirPath -ErrorAction SilentlyContinue)) {
         Write-GuiLog "[NOT FOUND] $dirPath"
         return
     }
-    $rootItem = Get-Item -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue
-    if ($rootItem -and ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $rootItem = Get-Item -LiteralPath $dirPath -Force -ErrorAction Stop
+    if ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         Write-GuiLog "[SKIP] Reparse point detected: $dirPath"
         return
     }
     if ($dryRun) {
-        Write-GuiLog "[DRY-RUN] Would clear: $dirPath"
+        $previewSize = Get-SafeFolderSize @($dirPath)
+        Write-GuiLog "[DRY-RUN] Would clear: $dirPath ($(Format-Bytes $previewSize))"
         return
     }
+
+    $stats = @{ Files = 0; Bytes = [int64]0; Locked = 0 }
+
     $walk = {
-        param([string]$cur)
-        Get-ChildItem -LiteralPath $cur -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
-            if ($_.PSIsContainer) {
-                & $walk $_.FullName
-                try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } catch {}
+        param([string]$cur, [hashtable]$st)
+        if ($script:cancelRequested) { return }
+        try {
+            $children = Get-ChildItem -LiteralPath $cur -Force -ErrorAction Stop
+        }
+        catch {
+            $st.Locked++
+            return
+        }
+        foreach ($child in $children) {
+            if ($script:cancelRequested) { return }
+            if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($child.PSIsContainer) {
+                & $walk $child.FullName $st
+                try {
+                    Remove-Item -LiteralPath $child.FullName -Force -ErrorAction Stop
+                } catch {
+                    $st.Locked++
+                }
             } else {
-                try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } catch {}
+                $len = [int64]$child.Length
+                try {
+                    Remove-Item -LiteralPath $child.FullName -Force -ErrorAction Stop
+                    $st.Files++
+                    $st.Bytes += $len
+                } catch {
+                    $st.Locked++
+                }
             }
         }
+        Do-UiEvents
     }
-    & $walk $dirPath
-    $rem = @(Get-ChildItem -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue)
-    if ($rem.Count -eq 0) {
-        Write-GuiLog "[OK] Cleared: $dirPath"
-    } else {
-        Write-GuiLog "[PARTIAL] Cleared $dirPath ($($rem.Count) items in use/protected)"
+
+    & $walk $dirPath $stats
+    $script:totalDeletedFiles += $stats.Files
+    $script:totalRecoveredBytes += $stats.Bytes
+
+    try {
+        $rem = @(Get-ChildItem -LiteralPath $dirPath -Force -ErrorAction Stop)
+        if ($rem.Count -eq 0) {
+            Write-GuiLog "[OK] Cleared: $dirPath ($($stats.Files) files, $(Format-Bytes $stats.Bytes))"
+        } else {
+            Write-GuiLog "[PARTIAL] $dirPath - removed $($stats.Files) files ($(Format-Bytes $stats.Bytes)); $($rem.Count) items in use/protected"
+        }
+    }
+    catch [System.UnauthorizedAccessException] {
+        Write-GuiLog "[ERROR] Access denied verifying $dirPath : $($_.Exception.Message)"
+        throw
+    }
+    catch {
+        Write-GuiLog "[ERROR] Failed verifying $dirPath : $($_.Exception.Message)"
+        throw
     }
 }
 
@@ -292,43 +420,109 @@ function Run-Tasks([bool]$dryRun) {
     if ($ui.ChkShader.IsChecked)   { $tasks += @{ Name='DirectX Shader Cache'; Act={ Clear-SafeDirectory (Join-Path $env:LocalAppData 'D3DSCache') $dryRun } } }
     if ($ui.ChkDelivery.IsChecked) { $tasks += @{ Name='Delivery Optimization'; Act={
         if ($dryRun) { Write-GuiLog '[DRY-RUN] Would clear Delivery Optimization Cache' }
-        else { try { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop; Write-GuiLog '[OK] Delivery Optimization Cache cleared' } catch { Write-GuiLog '[WARN] Delivery Optimization cleanup failed or unsupported' } }
+        else {
+            try {
+                Delete-DeliveryOptimizationCache -Force -ErrorAction Stop
+                Write-GuiLog '[OK] Delivery Optimization Cache cleared'
+            } catch {
+                Write-GuiLog "[ERROR] Delivery Optimization: $($_.Exception.Message)"
+                throw
+            }
+        }
     } } }
     if ($ui.ChkStore.IsChecked)    { $tasks += @{ Name='Microsoft Store Cache'; Act={
-        if ($dryRun) { Write-GuiLog '[DRY-RUN] Would run wsreset.exe' }
-        elseif (Get-Command wsreset.exe -ErrorAction SilentlyContinue) { Start-Process wsreset.exe; Write-GuiLog '[OK] Launched wsreset.exe' }
-        else { Write-GuiLog '[WARN] wsreset.exe not found' }
+        $wsApp = Get-Command wsreset.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $wsApp) {
+            Write-GuiLog '[SKIP] wsreset.exe not found on this system'
+            return
+        }
+        if ($dryRun) { Write-GuiLog "[DRY-RUN] Would run: $($wsApp.Source)" }
+        else {
+            try {
+                Start-Process -FilePath $wsApp.Source -ErrorAction Stop
+                Write-GuiLog "[OK] Launched $($wsApp.Source)"
+            } catch {
+                Write-GuiLog "[ERROR] Microsoft Store reset: $($_.Exception.Message)"
+                throw
+            }
+        }
     } } }
     if ($ui.ChkDevTools.IsChecked) { $tasks += @{ Name='Developer Caches'; Act={
-        foreach ($pair in @(@('pip','pip cache purge'), @('npm','npm cache clean --force'), @('pnpm','pnpm store prune'))) {
-            if (Get-Command $pair[0] -ErrorAction SilentlyContinue) {
-                if ($dryRun) { Write-GuiLog "[DRY-RUN] Would run: $($pair[1])" }
-                else { cmd.exe /c $pair[1] *> $null; if ($LASTEXITCODE -eq 0) { Write-GuiLog "[OK] $($pair[0]) cache cleaned" } else { Write-GuiLog "[WARN] $($pair[0]) cleanup returned exit $LASTEXITCODE" } }
-            } else { Write-GuiLog "[SKIP] $($pair[0]) not installed" }
+        foreach ($pair in @(@('pip','cache purge'), @('npm','cache clean --force'), @('pnpm','store prune'))) {
+            if ($script:cancelRequested) { break }
+            $app = Get-Command $pair[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $app) {
+                Write-GuiLog "[SKIP] $($pair[0]) not installed"
+                continue
+            }
+            if ($dryRun) {
+                Write-GuiLog "[DRY-RUN] Would run: $($app.Source) $($pair[1])"
+            } else {
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $psi.FileName = 'cmd.exe'
+                $psi.Arguments = "/c `"`"$($app.Source)`" $($pair[1])`""
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                if (-not $proc.WaitForExit(60000)) {
+                    try { $proc.Kill() } catch {}
+                    throw "$($pair[0]) timed out after 60s"
+                }
+                if ($proc.ExitCode -eq 0) {
+                    Write-GuiLog "[OK] $($pair[0]) cache cleaned"
+                } else {
+                    throw "$($pair[0]) exited with code $($proc.ExitCode)"
+                }
+            }
         }
     } } }
     if ($ui.ChkCleanmgr.IsChecked) { $tasks += @{ Name='Disk Cleanup'; Act={
-        if ($dryRun) { Write-GuiLog '[DRY-RUN] Would launch cleanmgr.exe' }
-        else { Start-Process cleanmgr.exe; Write-GuiLog '[OK] Launched cleanmgr.exe' }
+        $cmApp = Get-Command cleanmgr.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmApp) {
+            Write-GuiLog '[SKIP] cleanmgr.exe not found on this system'
+            return
+        }
+        if ($dryRun) { Write-GuiLog "[DRY-RUN] Would launch: $($cmApp.Source)" }
+        else {
+            try {
+                Start-Process -FilePath $cmApp.Source -ErrorAction Stop
+                Write-GuiLog "[OK] Launched $($cmApp.Source)"
+            } catch {
+                Write-GuiLog "[ERROR] Disk Cleanup: $($_.Exception.Message)"
+                throw
+            }
+        }
     } } }
     if ($ui.ChkBrowsers.IsChecked) { $tasks += @{ Name='Browser Caches'; Act={
         foreach ($b in @(@('Google Chrome','chrome',(Join-Path $env:LocalAppData 'Google\Chrome\User Data')), @('Microsoft Edge','msedge',(Join-Path $env:LocalAppData 'Microsoft\Edge\User Data')), @('Brave','brave',(Join-Path $env:LocalAppData 'BraveSoftware\Brave-Browser\User Data')))) {
+            if ($script:cancelRequested) { break }
             if (-not (Test-Path -LiteralPath $b[2] -ErrorAction SilentlyContinue)) { continue }
             if (Get-Process -Name $b[1] -ErrorAction SilentlyContinue) { Write-GuiLog "[SKIP] $($b[0]) is running ($($b[1]).exe)"; continue }
             Get-ChildItem -LiteralPath $b[2] -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Preferences') -ErrorAction SilentlyContinue } | ForEach-Object {
+                if ($script:cancelRequested) { return }
                 Clear-SafeDirectory (Join-Path $_.FullName 'Cache') $dryRun
                 Clear-SafeDirectory (Join-Path $_.FullName 'Code Cache') $dryRun
             }
         }
-        $ffDir = Join-Path $env:LocalAppData 'Mozilla\Firefox\Profiles'
-        if (Test-Path -LiteralPath $ffDir -ErrorAction SilentlyContinue) {
-            if (Get-Process -Name 'firefox' -ErrorAction SilentlyContinue) { Write-GuiLog '[SKIP] Mozilla Firefox is running (firefox.exe)' }
-            else { Get-ChildItem -LiteralPath $ffDir -Directory -ErrorAction SilentlyContinue | ForEach-Object { Clear-SafeDirectory (Join-Path $_.FullName 'cache2') $dryRun } }
+        if (-not $script:cancelRequested) {
+            $ffDir = Join-Path $env:LocalAppData 'Mozilla\Firefox\Profiles'
+            if (Test-Path -LiteralPath $ffDir -ErrorAction SilentlyContinue) {
+                if (Get-Process -Name 'firefox' -ErrorAction SilentlyContinue) { Write-GuiLog '[SKIP] Mozilla Firefox is running (firefox.exe)' }
+                else { Get-ChildItem -LiteralPath $ffDir -Directory -ErrorAction SilentlyContinue | ForEach-Object { if (-not $script:cancelRequested) { Clear-SafeDirectory (Join-Path $_.FullName 'cache2') $dryRun } } }
+            }
         }
     } } }
     if ($ui.ChkRecycle.IsChecked)  { $tasks += @{ Name='Recycle Bin'; Act={
         if ($dryRun) { Write-GuiLog '[DRY-RUN] Would empty Recycle Bin' }
-        else { try { Clear-RecycleBin -Force -ErrorAction Stop; Write-GuiLog '[OK] Recycle Bin emptied' } catch { Write-GuiLog '[WARN] Could not completely empty Recycle Bin' } }
+        else {
+            try {
+                Clear-RecycleBin -Force -ErrorAction Stop
+                Write-GuiLog '[OK] Recycle Bin emptied'
+            } catch {
+                Write-GuiLog "[ERROR] Recycle Bin: $($_.Exception.Message)"
+                throw
+            }
+        }
     } } }
 
     if ($tasks.Count -eq 0) {
@@ -336,33 +530,81 @@ function Run-Tasks([bool]$dryRun) {
         return
     }
 
+    $script:cancelRequested = $false
+    $script:totalDeletedFiles = 0
+    $script:totalRecoveredBytes = [int64]0
+    $hadErrors = $false
+
     $ui.BtnDryRun.IsEnabled = $false
     $ui.BtnClean.IsEnabled = $false
     $ui.BtnRefresh.IsEnabled = $false
+    $ui.BtnCancel.IsEnabled = $true
     $ui.ProgBar.Value = 0
 
     $modeLabel = if ($dryRun) { 'DRY-RUN' } else { 'LIVE CLEANUP' }
     Write-GuiLog "=== Started $modeLabel ($($tasks.Count) tasks) ==="
 
-    for ($idx = 0; $idx -lt $tasks.Count; $idx++) {
-        $t = $tasks[$idx]
-        $ui.TxtStatus.Text = "Running: $($t.Name) ($($idx + 1)/$($tasks.Count))"
-        [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
-        & $t.Act
-        $ui.ProgBar.Value = [math]::Round((($idx + 1) / $tasks.Count) * 100)
-        [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
+    try {
+        for ($idx = 0; $idx -lt $tasks.Count; $idx++) {
+            if ($script:cancelRequested) {
+                Write-GuiLog "[CANCELLED] Operation cancelled by user before $($tasks[$idx].Name)."
+                break
+            }
+            $t = $tasks[$idx]
+            $ui.TxtStatus.Text = "Running: $($t.Name) ($($idx + 1)/$($tasks.Count))"
+            Do-UiEvents
+
+            try {
+                Write-GuiLog "[START] $($t.Name)"
+                & $t.Act
+                if ($script:cancelRequested) {
+                    Write-GuiLog "[CANCELLED] $($t.Name) interrupted by user."
+                } else {
+                    Write-GuiLog "[FINISHED] $($t.Name)"
+                }
+            }
+            catch {
+                $hadErrors = $true
+                Write-GuiLog "[ERROR] $($t.Name): $($_.Exception.Message)"
+            }
+
+            $ui.ProgBar.Value = [math]::Round((($idx + 1) / $tasks.Count) * 100)
+            Do-UiEvents
+        }
+
+        if ($script:cancelRequested) {
+            $ui.TxtStatus.Text = 'Cancelled by user'
+        } elseif ($hadErrors) {
+            $ui.TxtStatus.Text = "$modeLabel completed with errors"
+        } else {
+            $ui.TxtStatus.Text = "$modeLabel Complete"
+        }
+
+        if (-not $dryRun) {
+            Write-GuiLog ("Summary: Removed {0} files ({1} recovered)." -f $script:totalDeletedFiles, (Format-Bytes $script:totalRecoveredBytes))
+            Update-Dashboard
+        }
+        Write-GuiLog "=== $modeLabel Finished ==="
     }
-
-    $ui.TxtStatus.Text = "$modeLabel Complete"
-    Write-GuiLog "=== $modeLabel Finished ==="
-    if (-not $dryRun) { Update-Dashboard }
-
-    $ui.BtnDryRun.IsEnabled = $true
-    $ui.BtnClean.IsEnabled = $true
-    $ui.BtnRefresh.IsEnabled = $true
+    catch {
+        Write-GuiLog "[FATAL] $($_.Exception.Message)"
+        $ui.TxtStatus.Text = 'Operation failed'
+    }
+    finally {
+        $ui.BtnDryRun.IsEnabled = $true
+        $ui.BtnClean.IsEnabled = $true
+        $ui.BtnRefresh.IsEnabled = $true
+        $ui.BtnCancel.IsEnabled = $false
+        $script:cancelRequested = $false
+    }
 }
 
 $ui.BtnRefresh.Add_Click({ Update-Dashboard })
+$ui.BtnCancel.Add_Click({
+    $script:cancelRequested = $true
+    $ui.BtnCancel.IsEnabled = $false
+    $ui.TxtStatus.Text = 'Cancelling...'
+})
 $ui.BtnSelectLow.Add_Click({
     foreach ($c in @($ui.ChkUserTemp,$ui.ChkRecent,$ui.ChkPrefetch,$ui.ChkSysTemp,$ui.ChkWER,$ui.ChkShader,$ui.ChkDelivery,$ui.ChkDevTools)) { $c.IsChecked = $true }
     foreach ($c in @($ui.ChkStore,$ui.ChkCleanmgr,$ui.ChkBrowsers,$ui.ChkRecycle)) { $c.IsChecked = $false }
