@@ -2,6 +2,22 @@
 
 All notable changes to `clean_cache.bat`, `clean_cache_dry_run.bat`, and `clean_cache_gui.bat` are documented in this file.
 
+## [1.3.2] - 2026-12-01
+
+### Added
+- **60 FPS Slow-Motion Matrix Background (`clean_cache_gui.bat`)**: Added GPU-cached (`BitmapCache` + `TranslateTransform`) slow-motion Matrix rain behind the liquid-glass cards when hardware-accelerated WPF rendering (`RenderCapability.Tier >= 1`) is available, falling back automatically to the static liquid-glass background otherwise.
+- **Removed Files & Folders Log (`clean_cache_gui.bat`)**: Tracks all deleted files and folders during live cleanup and prints a `Removed Files & Folders Log` section at the end of the run in both the GUI log pane and the persistent `.log` file.
+
+### Changed
+- **Header Tagline & Green Liquid Glass UI (`clean_cache_gui.bat`)**: Replaced the `Administrator Mode` subtitle with `Fully Offline • Fast • Under 100 KB • No Bloat`, and styled the WPF interface to match the project thumbnail with a deep obsidian-emerald backdrop, ambient green glow layers, translucent specular-rimmed glass cards, pill-shaped task toggles with circular green checkmark badges, a `>_` glass header icon, glowing emerald `Total estimated` pill and `Clean Selected` action button, and a dark emerald DWM title bar on Windows 10/11.
+
+### Fixed
+- **Non-Interactive .NET Deletion (`clean_cache_gui.bat`)**: Replaced `Remove-Item` calls in `Clear-SafeDirectory` with `[IO.File]::Delete` and `[IO.Directory]::Delete($path, $false)` (clearing `ReadOnly` attributes first) so folders with remaining locked or skipped items never hang on hidden PowerShell confirmation prompts.
+- **Recent Items Safety (`clean_cache_gui.bat`, `clean_cache.bat`, `clean_cache_dry_run.bat`)**: Restricted Recent Items cleanup and dashboard size estimation to top-level `*.lnk` shortcuts in `%APPDATA%\Microsoft\Windows\Recent` (`Clear-RecentShortcuts`, `:clear_recent`, `:preview_recent`) so `AutomaticDestinations` and `CustomDestinations` (pinned Quick Access and Jump Lists) are preserved.
+- **Hidden Console Startup Pause (`clean_cache_gui.bat`)**: Removed the post-elevation `echo` and `pause` that ran inside the hidden console on PowerShell startup failure (while keeping the initial visible elevation failure message and `pause`).
+- **Empty Recycle Bin Handling (`clean_cache_gui.bat`, `clean_cache.bat`, `clean_cache_dry_run.bat`)**: Checks Recycle Bin item count via `Shell.Application` (`NameSpace(10)`) and suppresses progress output (`$ProgressPreference = 'SilentlyContinue'`) so an already-empty Recycle Bin is skipped cleanly instead of reporting an error.
+- **Developer Tool Failure Aggregation (`clean_cache_gui.bat`, `clean_cache.bat`)**: Runs all installed developer tool cleaners (`pip`, `npm`, `pnpm`) even when one fails, and reports all failures together at the end of the step.
+
 ## [1.3.1] - 2026-12-01
 
 ### Fixed

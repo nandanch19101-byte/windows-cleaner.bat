@@ -37,8 +37,8 @@ echo.
 :: 1. Preview %TEMP% folder (automatic)
 call :preview_dir "%TEMP%"
 
-:: 2. Preview Recent folder (automatic)
-call :preview_dir "%APPDATA%\Microsoft\Windows\Recent"
+:: 2. Preview Recent folder shortcuts only (preserves pinned Quick Access and Jump Lists)
+call :preview_recent
 
 :: 3. Preview Prefetch folder (automatic)
 call :preview_dir "%SystemRoot%\Prefetch"
@@ -51,8 +51,13 @@ if errorlevel 2 (
     echo Skipping Recycle Bin.
     call :log "[SKIP] Recycle Bin."
 ) else (
-    echo [DRY-RUN] Would empty the Recycle Bin.
-    call :log "[DRY-RUN] Would empty the Recycle Bin."
+    powershell -NoProfile -Command "$rb = (New-Object -ComObject Shell.Application).NameSpace(10); if ($rb -and $rb.Items().Count -eq 0) { exit 2 }; if ($rb) { Write-Host ('[DRY-RUN] Would empty the Recycle Bin (' + $rb.Items().Count + ' item(s)).') } else { Write-Host '[DRY-RUN] Would empty the Recycle Bin.' }"
+    if errorlevel 2 (
+        echo [DRY-RUN][SKIP] Recycle Bin is already empty.
+        call :log "[DRY-RUN][SKIP] Recycle Bin is already empty."
+    ) else (
+        call :log "[DRY-RUN] Would empty the Recycle Bin."
+    )
 )
 
 :: 5. System Temp
@@ -225,6 +230,27 @@ for /d %%P in ("%FF_DIR%\*") do (
 )
 exit /b 0
 
+:preview_recent
+set "RECENT_DIR=%APPDATA%\Microsoft\Windows\Recent"
+if not exist "%RECENT_DIR%" (
+    echo Not found: "%RECENT_DIR%"
+    call :log "[NOT FOUND] %RECENT_DIR%"
+    exit /b 0
+)
+for %%I in ("%RECENT_DIR%") do (
+    set "TARGET_LEAF=%%~nxI"
+    set "TARGET_PARENT=%%~dpI"
+)
+dir /b /a:l "%TARGET_PARENT%" 2>nul | findstr /X /I /C:"%TARGET_LEAF%" >nul 2>&1
+if not errorlevel 1 (
+    echo [SKIP] Reparse point detected, would skip: "%RECENT_DIR%"
+    call :log "[DRY-RUN][SKIP] Reparse point: %RECENT_DIR%"
+    exit /b 0
+)
+echo [DRY-RUN] Would remove recent .lnk shortcuts in "%RECENT_DIR%" ^(preserving pinned Quick Access and Jump Lists^)
+call :log "[DRY-RUN] Would remove recent .lnk shortcuts in %RECENT_DIR%"
+exit /b 0
+
 :preview_dir
 set "TARGET_DIR=%~1"
 if "%TARGET_DIR%"=="" exit /b 0
@@ -260,7 +286,7 @@ exit /b 0
 
 :show_dashboard
 cls
-powershell -NoProfile -Command "$os = 'Windows'; try { $c = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption; if ($c) { $os = $c -replace 'Microsoft\s+', '' } } catch { $os = [System.Environment]::OSVersion.VersionString }; $drv = $null; try { $drv = Get-PSDrive ($env:SystemDrive.Substring(0,1)) -ErrorAction Stop } catch {}; $freeDisk = if ($drv) { '{0:N1} GB' -f ($drv.Free / 1GB) } else { 'N/A' }; $cpu = $env:PROCESSOR_IDENTIFIER; try { $p = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name; if ($p) { $cpu = $p } } catch {}; $ram = 'N/A'; try { $rb = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory; if ($rb) { $ram = '{0:N0} GB' -f ($rb / 1GB) } } catch {}; function Get-FolderSize([string[]]$paths) { [int64]$sum = 0; foreach ($p in $paths) { if ($p -and (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $m = Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Measure-Object -Property Length -Sum; if ($m.Sum) { $sum += [int64]$m.Sum } } } }; return $sum }; function Fmt([int64]$b) { if ($b -ge 1GB) { return ('{0:N2} GB' -f ($b / 1GB)) } elseif ($b -ge 1MB) { return ('{0:N0} MB' -f ($b / 1MB)) } elseif ($b -gt 0) { return ('{0:N0} KB' -f ($b / 1KB)) } else { return '0 MB' } }; $tempSize = Get-FolderSize @($env:TEMP, (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:APPDATA 'Microsoft\Windows\Recent'), (Join-Path $env:SystemRoot 'Prefetch'), (Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LocalAppData 'CrashDumps')); $browserPaths = @(); foreach ($ud in @((Join-Path $env:LocalAppData 'Google\Chrome\User Data'), (Join-Path $env:LocalAppData 'Microsoft\Edge\User Data'), (Join-Path $env:LocalAppData 'BraveSoftware\Brave-Browser\User Data'))) { if (Test-Path -LiteralPath $ud -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Preferences') -ErrorAction SilentlyContinue } | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'Cache'); $browserPaths += (Join-Path $_.FullName 'Code Cache') } } }; $ff = Join-Path $env:LocalAppData 'Mozilla\Firefox\Profiles'; if (Test-Path -LiteralPath $ff -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ff -Directory -ErrorAction SilentlyContinue | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'cache2') } }; $browserSize = Get-FolderSize $browserPaths; $shaderSize = Get-FolderSize @((Join-Path $env:LocalAppData 'D3DSCache')); $totalSize = $tempSize + $browserSize + $shaderSize; Write-Host '============================================================'; Write-Host '  Windows Maintenance Dashboard'; Write-Host '============================================================'; Write-Host ('  Windows   : {0}' -f $os.Trim()); Write-Host ('  Disk space: {0} free ({1})' -f $freeDisk, $env:SystemDrive); Write-Host ('  Processor : {0}' -f $cpu.Trim()); Write-Host ('  RAM       : {0}' -f $ram); Write-Host ''; Write-Host '  Cleanup summary (Live Scan):'; Write-Host ('  {0,-28} {1,12}' -f 'Category', 'Estimated'); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Temporary & system files', (Fmt $tempSize)); Write-Host ('  {0,-28} {1,12}' -f 'Browser caches', (Fmt $browserSize)); Write-Host ('  {0,-28} {1,12}' -f 'Shader cache', (Fmt $shaderSize)); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Total potential cleanup', (Fmt $totalSize)); Write-Host '============================================================'"
+powershell -NoProfile -Command "$os = 'Windows'; try { $c = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption; if ($c) { $os = $c -replace 'Microsoft\s+', '' } } catch { $os = [System.Environment]::OSVersion.VersionString }; $drv = $null; try { $drv = Get-PSDrive ($env:SystemDrive.Substring(0,1)) -ErrorAction Stop } catch {}; $freeDisk = if ($drv) { '{0:N1} GB' -f ($drv.Free / 1GB) } else { 'N/A' }; $cpu = $env:PROCESSOR_IDENTIFIER; try { $p = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name; if ($p) { $cpu = $p } } catch {}; $ram = 'N/A'; try { $rb = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory; if ($rb) { $ram = '{0:N0} GB' -f ($rb / 1GB) } } catch {}; function Get-FolderSize([string[]]$paths) { [int64]$sum = 0; foreach ($p in $paths) { if ($p -and (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $m = Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Measure-Object -Property Length -Sum; if ($m.Sum) { $sum += [int64]$m.Sum } } } }; return $sum }; function Get-RecentSize([string]$p) { [int64]$sum = 0; if ($p -and (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $m = Get-ChildItem -LiteralPath $p -Filter '*.lnk' -File -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Measure-Object -Property Length -Sum; if ($m.Sum) { $sum = [int64]$m.Sum } } }; return $sum }; function Fmt([int64]$b) { if ($b -ge 1GB) { return ('{0:N2} GB' -f ($b / 1GB)) } elseif ($b -ge 1MB) { return ('{0:N0} MB' -f ($b / 1MB)) } elseif ($b -gt 0) { return ('{0:N0} KB' -f ($b / 1KB)) } else { return '0 MB' } }; $tempSize = (Get-FolderSize @($env:TEMP, (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:SystemRoot 'Prefetch'), (Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LocalAppData 'CrashDumps'))) + (Get-RecentSize (Join-Path $env:APPDATA 'Microsoft\Windows\Recent')); $browserPaths = @(); foreach ($ud in @((Join-Path $env:LocalAppData 'Google\Chrome\User Data'), (Join-Path $env:LocalAppData 'Microsoft\Edge\User Data'), (Join-Path $env:LocalAppData 'BraveSoftware\Brave-Browser\User Data'))) { if (Test-Path -LiteralPath $ud -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Preferences') -ErrorAction SilentlyContinue } | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'Cache'); $browserPaths += (Join-Path $_.FullName 'Code Cache') } } }; $ff = Join-Path $env:LocalAppData 'Mozilla\Firefox\Profiles'; if (Test-Path -LiteralPath $ff -ErrorAction SilentlyContinue) { Get-ChildItem -LiteralPath $ff -Directory -ErrorAction SilentlyContinue | ForEach-Object { $browserPaths += (Join-Path $_.FullName 'cache2') } }; $browserSize = Get-FolderSize $browserPaths; $shaderSize = Get-FolderSize @((Join-Path $env:LocalAppData 'D3DSCache')); $totalSize = $tempSize + $browserSize + $shaderSize; Write-Host '============================================================'; Write-Host '  Windows Maintenance Dashboard'; Write-Host '============================================================'; Write-Host ('  Windows   : {0}' -f $os.Trim()); Write-Host ('  Disk space: {0} free ({1})' -f $freeDisk, $env:SystemDrive); Write-Host ('  Processor : {0}' -f $cpu.Trim()); Write-Host ('  RAM       : {0}' -f $ram); Write-Host ''; Write-Host '  Cleanup summary (Live Scan):'; Write-Host ('  {0,-28} {1,12}' -f 'Category', 'Estimated'); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Temporary & system files', (Fmt $tempSize)); Write-Host ('  {0,-28} {1,12}' -f 'Browser caches', (Fmt $browserSize)); Write-Host ('  {0,-28} {1,12}' -f 'Shader cache', (Fmt $shaderSize)); Write-Host ('  {0,-28} {1,12}' -f '----------------------------', '------------'); Write-Host ('  {0,-28} {1,12}' -f 'Total potential cleanup', (Fmt $totalSize)); Write-Host '============================================================'"
 exit /b 0
 
 :set_console_ui
